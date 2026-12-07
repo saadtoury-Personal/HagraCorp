@@ -450,8 +450,8 @@ docker run -p 10000:10000 lunarnav-api
 ## 🤝 Workflow and contributing
 
 - **Branches:** one branch per person, off `dev`. PRs go to `dev`.
-- **`main` accepts PRs from `dev` only** — enforced by the `owner-approval` workflow.
-- **Approval:** the repo owner must approve the **current head commit** (a review, or the `approved` label). New commits remove the label, so approval is given again.
+- **`main` accepts PRs from `dev` only** — checked by the `source-branch` job in the `owner-approval` workflow.
+- **Approval:** every PR needs a review from the repo owner (`.github/CODEOWNERS`, enforced by the branch ruleset). New commits dismiss the review, so approval is given again.
 - **Before opening a PR:** all tests green (`LunarNav.Core.Tests` and `LunarNav.Tests`).
 - **House rules:**
   - Never move an official site to its "best pixel" — show the gap instead.
@@ -485,6 +485,18 @@ docker run -p 10000:10000 lunarnav-api
 - **NASA SVS 5013** — Artemis III candidate regions; **NASA Dial-A-Moon** — Moon phase; **NASA LRO** 3D Moon model
 - Gläser et al. (2014, 2018) and Mazarico et al. (2011) — published illumination studies
 - NASA *Moon to Mars Architecture: Lunar Site Selection* white paper (2023)
+
+---
+
+## License
+
+Copyright (C) 2026 the HagraCorp team.
+
+LunarNav is free software, licensed under the [GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0), an OSI-approved open-source license as required by the NASA Space Apps rules. You may use, modify and share it, but if you run a modified version as a network service, you must publish your source code under the same license.
+
+For use under different terms (for example, a commercial license), contact the team.
+
+Third-party data and models keep their own terms; see *Sources and credits* above.
 
 ---
 

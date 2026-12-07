@@ -1,5 +1,7 @@
 using LunarNav.Api;
 using LunarNav.Core;
+using Microsoft.AspNetCore.RateLimiting;
+using System.Threading.RateLimiting;
 
 if (args is ["precompute", var demArg, var dataArg])
 {
@@ -39,7 +41,28 @@ builder.Services.AddSingleton(appData);
 
 builder.Services.AddSingleton(new MoonService(new HttpClient { Timeout = TimeSpan.FromSeconds(3) }, appData));
 
+// Client IP and https come from ASPNETCORE_FORWARDEDHEADERS_ENABLED (Dockerfile): it runs first and reads only the last
+// X-Forwarded-For entry, the one Render appends. A second UseForwardedHeaders would read the client's spoofable entry.
 builder.Services.AddCors(o => o.AddDefaultPolicy(p => p.AllowAnyOrigin().AllowAnyMethod().AllowAnyHeader()));
+// Public API on a small free instance: cap requests per client, and run the costly /custom one at a time.
+builder.Services.AddRateLimiter(o => {
+    o.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    o.AddPolicy("per-ip", ctx => {
+        var ip = ctx.Connection.RemoteIpAddress?.ToString();
+        // The in-memory test host has no client IP.
+        if (ip == null) return RateLimitPartition.GetNoLimiter("no-ip");
+        return RateLimitPartition.GetFixedWindowLimiter(ip, _ => new FixedWindowRateLimiterOptions {
+            PermitLimit = 300,
+            Window = TimeSpan.FromMinutes(1),
+            QueueLimit = 0
+        });
+    });
+    o.AddConcurrencyLimiter("custom", c => {
+        c.PermitLimit = 1;
+        c.QueueLimit = 2;
+        c.QueueProcessingOrder = QueueProcessingOrder.OldestFirst;
+    });
+});
 
 var app = builder.Build();
 
@@ -50,8 +73,9 @@ app.UseSwaggerUI(o => o.SwaggerEndpoint("/openapi/v1.json", "LunarNav API"));
 app.MapGet("/", () => Results.Redirect("/swagger")).ExcludeFromDescription();
 
 app.UseCors();
+app.UseRateLimiter();
 
-var api = app.MapGroup("/api");
+var api = app.MapGroup("/api").RequireRateLimiting("per-ip");
 
 api.MapGet("/health", (AppData data) => Results.Ok(new { status = "ok", sites = data.Sites.Count })).WithName("Health");
 
@@ -100,10 +124,12 @@ api.MapGet("/sites/{id}/metrics", (string id, AppData data, DateTime? at, double
 {
     if (BadMast(mast) is { } bad)
         return bad;
-    if (!Enum.TryParse<SunRule>(sunRule, true, out var sr) || !Enum.TryParse<EarthRule>(earthRule, true, out var er))
+    // TryParse also accepts numbers ("99"): IsDefined rejects values that are not a named rule.
+    if (!Enum.TryParse<SunRule>(sunRule, true, out var sr) || !Enum.TryParse<EarthRule>(earthRule, true, out var er)
+        || !Enum.IsDefined(sr) || !Enum.IsDefined(er))
         return Results.BadRequest("sunRule must be edge|center|full and earthRule any|center");
-    if (stayDays is <= 0 or > 60)
-        return Results.BadRequest("stayDays must be in (0, 60]");
+    if (BadStay(stayDays) is { } badStay)
+        return badStay;
     var site = data.FindSite(id);
     if (site is null)
         return Results.NotFound($"unknown site '{id}'");
@@ -117,8 +143,13 @@ api.MapGet("/sites/{id}/battery", (string id, AppData data, DateTime? at, double
 {
     if (BadMast(mast) is { } bad)
         return bad;
-    if (stayDays is <= 0 or > 60 || capacityWh <= 0 || loadW < 0 || panelM2 < 0 || efficiency is < 0 or > 1 || minSocPct is < 0 or >= 100)
-        return Results.BadRequest("need stayDays in (0, 60], capacityWh > 0, loadW >= 0, panelM2 >= 0, efficiency in [0, 1], minSocPct in [0, 100)");
+    if (BadStay(stayDays) is { } badStay)
+        return badStay;
+    // "Must be inside" form: NaN fails every comparison, and the 1e9 caps stop huge values overflowing to Infinity (500).
+    if (!(capacityWh > 0 && capacityWh <= 1e9) || !(loadW >= 0 && loadW <= 1e9)
+        || !(panelM2 >= 0 && panelM2 <= 1e9) || !(efficiency >= 0 && efficiency <= 1)
+        || !(minSocPct >= 0 && minSocPct < 100))
+        return Results.BadRequest("need capacityWh in (0, 1e9], loadW in [0, 1e9], panelM2 in [0, 1e9], efficiency in [0, 1], minSocPct in [0, 100)");
     var site = data.FindSite(id);
     if (site is null)
         return Results.NotFound($"unknown site '{id}'");
@@ -159,8 +190,11 @@ api.MapGet("/sites/{id}/timeline", (string id, AppData data, DateTime? from, int
 {
     if (BadMast(mast) is { } bad)
         return bad;
+    // Cap the answer size: 366 days every 10 min was ~10 MB for one request.
     if (days is <= 0 or > 366 || stepMinutes < 10)
         return Results.BadRequest("days must be in 1..366 and stepMinutes >= 10");
+    if ((long)days * 1440 / stepMinutes > 9000)
+        return Results.BadRequest("days must be in 1..366, stepMinutes >= 10, and at most 9000 points (days * 1440 / stepMinutes)");
     var site = data.FindSite(id);
     if (site is null)
         return Results.NotFound($"unknown site '{id}'");
@@ -217,8 +251,10 @@ api.MapGet("/fallback", (AppData data, DateTime date, int slipWeeks = 0, double 
 {
     if (BadMast(mast) is { } bad)
         return bad;
-    if (slipWeeks is < 0 or > 52 || stayDays <= 0)
-        return Results.BadRequest("slipWeeks must be in 0..52 and stayDays > 0");
+    if (slipWeeks is < 0 or > 52)
+        return Results.BadRequest("slipWeeks must be in 0..52");
+    if (BadStay(stayDays) is { } badStay)
+        return badStay;
     if (data.Heatmap(mast) is not { } heat)
         return Results.NotFound("heatmap not computed yet");
 
@@ -239,8 +275,8 @@ api.MapGet("/ranking", (AppData data, DateTime date, double stayDays = 14, int m
 {
     if (BadMast(mast) is { } bad)
         return bad;
-    if (stayDays is <= 0 or > 60)
-        return Results.BadRequest("stayDays must be in (0, 60]");
+    if (BadStay(stayDays) is { } badStay)
+        return badStay;
 
     var sites = data.Sites.Where(s => s.Terrain).ToArray();   // S10: a flat skyline cannot compete with real relief
     return Guard(() => Results.Ok(Analysis.Ranking(data.Ephemeris, sites, sites.Select(s => data.MaskOrFlat(s, mast)).ToArray(),
@@ -249,10 +285,11 @@ api.MapGet("/ranking", (AppData data, DateTime date, double stayDays = 14, int m
 
 api.MapPost("/custom", (CustomRequest req, AppData data) =>
 {
+    // "Must be inside" form: NaN and Infinity (accepted by the JSON reader when quoted) fail every comparison.
+    if (!(req.Lat >= -89.9 && req.Lat <= -80.5) || !double.IsFinite(req.Lon) || !(req.Mast >= 1 && req.Mast <= 20))
+        return Results.BadRequest("lat must be in [-89.9, -80.5] (south-pole map), lon a finite number and mast in [1, 20] m");
     if (data.Dem is null)
         return Results.Problem("terrain map not loaded", statusCode: 503);
-    if (req.Lat is < -89.9 or > -80.5 || req.Mast is < 1 or > 20)
-        return Results.BadRequest("lat must be in [-89.9, -80.5] (south-pole map) and mast in [1, 20] m");
 
     var site = new Site("custom", "Custom point", req.Lat, req.Lon, "custom", "");
     return Guard(() =>
@@ -260,7 +297,7 @@ api.MapPost("/custom", (CustomRequest req, AppData data) =>
         var mask = HorizonMask.Compute(data.Dem, req.Lat, req.Lon, req.Mast);
         return Results.Ok(new CustomResponse(mask, Analysis.Metrics(data.Ephemeris, site, mask, Utc(req.At), 14)));
     });
-}).WithName("PostCustom");
+}).RequireRateLimiting("custom").WithName("PostCustom");
 
 api.MapGet("/moon", async (MoonService moon, DateTime? at, CancellationToken ct) =>
 {
@@ -278,6 +315,9 @@ app.Run();
 return 0;
 
 static IResult? BadMast(int mast) => mast is 2 or 10 ? null : Results.BadRequest("mast must be 2 or 10");
+
+// Same limit on every endpoint. "stayDays is <= 0 or > 60" would let NaN through: both comparisons are false for NaN.
+static IResult? BadStay(double stayDays) => stayDays > 0 && stayDays <= 60 ? null : Results.BadRequest("stayDays must be in (0, 60]");
 
 // Query strings without 'Z' arrive as Unspecified: treat them as UTC, like every time in this API.
 static DateTime Utc(DateTime? t) => t is null ? DateTime.UtcNow
