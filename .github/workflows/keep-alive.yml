@@ -15,13 +15,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
-      # 429 = Render's edge throttling the shared GitHub runner IPs. The service answered, so don't fail the job.
-      # Retries still cover cold starts (timeouts, 502/503).
+      # /api/health is exempt from the API's rate limit, so a 429 here means something upstream (Render) throttled us.
+      # The service still answered: warn, don't fail. Retries cover cold starts (timeouts, 502/503).
+      # Write to a real file: curl 8.5 truncates the output before each retry and can't truncate /dev/null (exit 23).
       - run: |
-          code=$(curl -sS -o "$RUNNER_TEMP/health.out" -w '%{http_code}' --retry 3 --retry-delay 20 --max-time 50 --retry-max-time 90 https://lunarnav-api.onrender.com/api/health || true)
-          echo "health: HTTP $code"
+          rc=0
+          code=$(curl -sS -o "$RUNNER_TEMP/health.out" -w '%{http_code}' --retry 3 --retry-delay 20 --max-time 50 --retry-max-time 90 https://lunarnav-api.onrender.com/api/health) || rc=$?
+          echo "health: HTTP $code (curl exit $rc)"
+          if [ "$rc" -ne 0 ]; then exit 1; fi
           case "$code" in
             200) ;;
-            429) echo "::warning::Render returned 429 (rate limited), treating as reachable" ;;
+            429) echo "::warning::health returned 429 (rate limited upstream), treating as reachable" ;;
             *) exit 1 ;;
           esac
