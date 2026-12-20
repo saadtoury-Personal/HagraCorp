@@ -19,11 +19,22 @@ public class ProxyHeaderTests(WebApplicationFactory<Program> factory) : IClassFi
         HttpStatusCode last = 0;
         for (var i = 0; i <= 300; i++)   // limit is 300 per minute per IP
         {
-            var req = new HttpRequestMessage(HttpMethod.Get, "/api/health");
+            var req = new HttpRequestMessage(HttpMethod.Get, "/api/about"); // /api/health is exempt from the limit
             req.Headers.Add("X-Forwarded-For", $"10.0.{i / 256}.{i % 256}, 203.0.113.7"); // spoofed, then the proxy's
             last = (await _client.SendAsync(req)).StatusCode;
         }
         Assert.Equal(HttpStatusCode.TooManyRequests, last);
+    }
+
+    [Fact]
+    public async Task Health_IsNotRateLimited()
+    {
+        for (var i = 0; i <= 300; i++)   // one past the per-ip limit, all from one client IP
+        {
+            var req = new HttpRequestMessage(HttpMethod.Get, "/api/health");
+            req.Headers.Add("X-Forwarded-For", "203.0.113.8");
+            Assert.Equal(HttpStatusCode.OK, (await _client.SendAsync(req)).StatusCode);
+        }
     }
 
     [Fact]

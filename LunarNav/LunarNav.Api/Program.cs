@@ -77,7 +77,9 @@ app.UseRateLimiter();
 
 var api = app.MapGroup("/api").RequireRateLimiting("per-ip");
 
-api.MapGet("/health", (AppData data) => Results.Ok(new { status = "ok", sites = data.Sites.Count })).WithName("Health");
+// Not rate limited: Render's health checker, the keep-alive cron and every open frontend tab poll it, so a shared or
+// proxy IP would hit the per-ip limit and Render would see the service as down.
+api.MapGet("/health", (AppData data) => Results.Ok(new { status = "ok", sites = data.Sites.Count })).DisableRateLimiting().WithName("Health");
 
 api.MapGet("/about", (AppData data) => Results.Ok(new
 {
