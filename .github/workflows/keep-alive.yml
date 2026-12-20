@@ -15,4 +15,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
-      - run: curl -fsS --retry 3 --retry-delay 20 --max-time 90 https://lunarnav-api.onrender.com/api/health
+      # 429 = Render's edge throttling the shared GitHub runner IPs. The service answered, so don't fail the job.
+      # Retries still cover cold starts (timeouts, 502/503).
+      - run: |
+          code=$(curl -sS -o /dev/null -w '%{http_code}' --retry 3 --retry-delay 20 --max-time 90 https://lunarnav-api.onrender.com/api/health || true)
+          echo "health: HTTP $code"
+          case "$code" in
+            200) ;;
+            429) echo "::warning::Render returned 429 (rate limited), treating as reachable" ;;
+            *) exit 1 ;;
+          esac
