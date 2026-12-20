@@ -18,7 +18,7 @@ jobs:
       # 429 = Render's edge throttling the shared GitHub runner IPs. The service answered, so don't fail the job.
       # Retries still cover cold starts (timeouts, 502/503).
       - run: |
-          code=$(curl -sS -o /dev/null -w '%{http_code}' --retry 3 --retry-delay 20 --max-time 90 https://lunarnav-api.onrender.com/api/health || true)
+          code=$(curl -sS -o "$RUNNER_TEMP/health.out" -w '%{http_code}' --retry 3 --retry-delay 20 --max-time 50 --retry-max-time 90 https://lunarnav-api.onrender.com/api/health || true)
           echo "health: HTTP $code"
           case "$code" in
             200) ;;
